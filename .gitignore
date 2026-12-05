@@ -3,3 +3,10 @@ __pycache__/
 *.pyc
 data_local/
 .env
+.geminiignore
+.pytest_cache/
+spark-warehouse/
+metastore_db/
+derby.log
+*.log
+.DS_Store
