@@ -111,7 +111,7 @@ docker pull apache/hive:3.1.3
 ### Étape 1 : Récupérer le projet
 
 ```
-git clone https://github.com/COMPTE_PROPRIETAIRE/telecom-bda.git
+git clone https://github.com/maha625/telecom-bda.git
 cd telecom-bda
 ```
 
@@ -338,27 +338,5 @@ telecom-bda/
 
 ---
 
-## 10. Workflow Git en équipe
 
-- Branche `main` : version stable. Branche `develop` : intégration. Branches `feature/nom` : travail en cours.
-- Avant de commencer à travailler : `git pull`.
-- Commits fréquents avec des messages clairs : `feat:`, `fix:`, `docs:`, `chore:`.
-- Ne jamais commiter de gros fichiers de données (`cdr_history.json`, `.venv/`) : ils sont dans `.gitignore`.
 
-```
-git checkout -b feature/ma-fonctionnalite
-git add .
-git commit -m "feat: description de la modification"
-git push -u origin feature/ma-fonctionnalite
-```
-
----
-
-## Avancement
-
-| Sprint | Contenu | État |
-|---|---|---|
-| Sprint 1 | Infrastructure : cluster Docker, Kafka, simulateur, HDFS, Hive | Terminé |
-| Sprint 2 | Jobs Spark batch, tables Hive de KPIs, Airflow | À venir |
-| Sprint 3 | Streaming temps réel et Machine Learning (churn) | À venir |
-| Sprint 4 | Dashboards Superset, rapport final, soutenance | À venir |
