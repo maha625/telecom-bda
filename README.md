@@ -16,8 +16,6 @@ Plateforme Big Data *end-to-end* pour l'opérateur fictif **TelecomMa**, basée 
 7. [Ports et URLs](#7-ports-et-urls)
 8. [Structure du projet](#8-structure-du-projet)
 9. [Problèmes fréquents](#9-problèmes-fréquents)
-10. [Workflow Git en équipe](#10-workflow-git-en-équipe)
-
 ---
 
 ## 1. Architecture du Sprint 1
