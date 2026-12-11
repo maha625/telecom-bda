@@ -7,7 +7,7 @@ Plateforme Big Data *end-to-end* pour l'opérateur fictif **TelecomMa**, basée 
 
 ## Sommaire
 
-1. [Architecture du Sprint 1](#1-architecture-du-sprint-1)
+1. [Architecture des Sprints 1 et 2](#1-architecture-des-sprints-1-et-2)
 2. [Prérequis](#2-prérequis)
 3. [Images Docker utilisées](#3-images-docker-utilisées)
 4. [Installation pas à pas](#4-installation-pas-à-pas)
@@ -18,7 +18,7 @@ Plateforme Big Data *end-to-end* pour l'opérateur fictif **TelecomMa**, basée 
 9. [Problèmes fréquents](#9-problèmes-fréquents)
 ---
 
-## 1. Architecture du Sprint 1
+## 1. Architecture des Sprints 1 et 2
 
 ```
 Simulateur CDR (Python)
@@ -33,6 +33,31 @@ Simulateur CDR (Python)
 - **Spark** : nettoie les données et les écrit dans HDFS.
 - **HDFS** : stockage distribué, partitionné par `year/month/day`, réplication 2.
 - **Hive** : accès SQL aux données.
+
+### Fonctionnement du Sprint 2
+
+Le Sprint 2 ajoute une couche batch sur les CDR déjà stockés dans HDFS :
+
+```
+CDR bruts Parquet
+        |
+        v
+Jobs Spark batch
+  |-- KPI quotidiens
+  |-- Top clients
+  |-- Performance des cellules
+  `-- Profil client + scoring churn
+        |
+        v
+HDFS /data/processed
+        |
+        v
+Tables externes Hive + requêtes analytiques
+```
+
+Les quatre jobs sont optimisés avec le partitionnement HDFS, le cache Spark,
+les jointures broadcast et les écritures dynamiques. Les sorties correspondent
+aux cinq tables analytiques exposées par Hive.
 
 ---
 
@@ -85,6 +110,7 @@ Elles sont **téléchargées automatiquement** au premier `docker compose up`. P
 | Kafka | `confluentinc/cp-kafka:7.5.0` | Bus de messages |
 | Spark (master et worker) | `apache/spark:3.5.3` | Traitement des données |
 | Hive | `apache/hive:3.1.3` | Entrepôt SQL (HiveServer2) |
+| Airflow | `apache/airflow:2.10.5-python3.11` | Orchestration des jobs batch |
 
 Téléchargement manuel (optionnel) :
 
@@ -233,6 +259,211 @@ docker exec hive-server beeline -u jdbc:hive2://localhost:10000 -e "SELECT call_
 
 Vous devez obtenir un tableau VOICE / DATA / SMS avec leurs nombres.
 
+### Commit 1 - Jobs batch Spark
+
+Le premier commit du Sprint 2 ajoute les traitements batch suivants :
+
+| Job | Entrée | Sortie HDFS | Table Hive |
+|---|---|---|---|
+| `job_daily_kpi.py` | CDR bruts | `/data/processed/cdr_daily_kpi` | `cdr_daily_kpi` |
+| `job_top_clients.py` | CDR bruts | `/data/processed/top_clients` | `top_clients` |
+| `job_cell_analysis.py` | CDR bruts | `/data/processed/cell_performance` | `cell_performance` |
+| `job_churn_scoring.py` | CDR bruts | `/data/processed/client_profile` et `/data/processed/churn_predictions` | `client_profile` et `churn_predictions` |
+
+Le script commun [spark/jobs/common.py](spark/jobs/common.py) centralise la session
+Spark, les chemins HDFS, les tarifs, les filtres de partition et l'écriture Parquet.
+
+Le script `spark/run_batch.sh` lance l'ingestion puis les quatre jobs d'analyse :
+
+```powershell
+bash spark/run_batch.sh
+```
+
+Sous cmd, utilisez séparément les commandes suivantes :
+
+```powershell
+docker exec spark-master /opt/spark/bin/spark-submit --master spark://spark-master:7077 --conf spark.hadoop.dfs.replication=2 /opt/jobs/job_daily_kpi.py
+docker exec spark-master /opt/spark/bin/spark-submit --master spark://spark-master:7077 --conf spark.hadoop.dfs.replication=2 /opt/jobs/job_top_clients.py
+docker exec spark-master /opt/spark/bin/spark-submit --master spark://spark-master:7077 --conf spark.hadoop.dfs.replication=2 /opt/jobs/job_cell_analysis.py
+docker exec spark-master /opt/spark/bin/spark-submit --master spark://spark-master:7077 --conf spark.hadoop.dfs.replication=2 /opt/jobs/job_churn_scoring.py
+```
+
+Pour traiter uniquement une date :
+
+```powershell
+bash spark/run_batch.sh 2026-12-11
+```
+
+La date est filtrée sur les partitions `year/month/day` des CDR bruts.
+Elle doit respecter le format `YYYY-MM-DD`.
+
+Vérifiez les sorties Spark dans HDFS :
+
+```powershell
+docker exec namenode hdfs dfs -ls -R /data/processed
+docker exec namenode hdfs dfs -ls /data/processed/cdr_daily_kpi
+docker exec namenode hdfs dfs -ls /data/processed/top_clients
+docker exec namenode hdfs dfs -ls /data/processed/cell_performance
+docker exec namenode hdfs dfs -ls /data/processed/client_profile
+docker exec namenode hdfs dfs -ls /data/processed/churn_predictions
+```
+
+Les principales optimisations du commit 1 sont :
+
+- `partitionBy(year, month, day)` pour limiter les données lues.
+- `coalesce()` pour éviter les petits fichiers Parquet.
+- `broadcast()` pour les petites tables de référence.
+- `cache` ou `persist` pour réutiliser le profil client churn.
+- écriture dynamique pour conserver les partitions non recalculées.
+- mode adaptatif des requêtes et peu de partitions de shuffle.
+
+Après vérification des sorties, le commit peut être enregistré avec :
+
+```powershell
+git add spark/jobs spark/run_batch.sh
+git commit -m "feat(spark): jobs batch daily_kpi, top_clients, cell_analysis, churn_scoring + optimisations"
+```
+
+### Commit 2 - Tables Hive et requêtes analytiques
+
+Le deuxième commit du Sprint 2 ajoute les cinq tables externes dans
+`hive/create_tables.hql` :
+
+| Table Hive | HDFS | Contenu |
+|---|---|---|
+| `cdr_daily_kpi` | `/data/processed/cdr_daily_kpi` | KPI agrégés par jour |
+| `cell_performance` | `/data/processed/cell_performance` | Charge, échecs et statut par cellule |
+| `client_profile` | `/data/processed/client_profile` | Profil agrégé par client |
+| `top_clients` | `/data/processed/top_clients` | Classement des meilleurs clients |
+| `churn_predictions` | `/data/processed/churn_predictions` | Score et niveau de risque de départ |
+
+Créez ou mettez à jour toutes les tables Hive :
+
+```powershell
+docker cp hive/create_tables.hql hive-server:/tmp/create_tables.hql
+docker exec hive-server beeline -u jdbc:hive2://localhost:10000 -f /tmp/create_tables.hql
+```
+
+Pour tester les tables :
+
+```powershell
+docker exec hive-server beeline -u jdbc:hive2://localhost:10000 -e "SHOW TABLES IN telecom;"
+docker exec hive-server beeline -u jdbc:hive2://localhost:10000 -e "SELECT * FROM telecom.cdr_daily_kpi LIMIT 10;"
+docker exec hive-server beeline -u jdbc:hive2://localhost:10000 -e "SELECT * FROM telecom.top_clients LIMIT 10;"
+docker exec hive-server beeline -u jdbc:hive2://localhost:10000 -e "SELECT * FROM telecom.cell_performance LIMIT 10;"
+docker exec hive-server beeline -u jdbc:hive2://localhost:10000 -e "SELECT * FROM telecom.client_profile LIMIT 10;"
+docker exec hive-server beeline -u jdbc:hive2://localhost:10000 -e "SELECT * FROM telecom.churn_predictions LIMIT 10;"
+```
+
+Les tables sont externes : supprimer une table Hive ne supprime pas les fichiers
+Parquet dans HDFS.
+
+Exécutez ensuite les requêtes analytiques fournies :
+
+```powershell
+docker cp hive/analytics_queries.hql hive-server:/tmp/analytics_queries.hql
+docker exec hive-server beeline -u jdbc:hive2://localhost:10000 -f /tmp/analytics_queries.hql
+```
+
+Ces requêtes permettent notamment de :
+
+- comparer les volumes quotidiens, les échecs et les revenus ;
+- afficher les 20 clients les plus rentables ;
+- détecter les cellules surchargées ou dégradées ;
+- identifier les clients à haut risque de churn ;
+- rechercher les profils clients ayant le meilleur revenu.
+
+Après vérification des cinq tables et des requêtes, le commit peut être enregistré avec :
+
+```powershell
+git add hive/create_tables.hql hive/analytics_queries.hql
+git commit -m "feat(hive): tables cdr_daily_kpi, cell_performance, client_profile, top_clients, churn_predictions + requêtes HiveQL"
+```
+
+### Commit 3 - Orchestration Airflow
+
+Le troisième commit du Sprint 2 ajoute un planificateur Airflow et trois DAGs :
+
+| DAG | Planification | Tâches Spark |
+|---|---|---|
+| `hourly_cdr_ingestion` | Toutes les heures (`0 * * * *`) | `job_cdr_ingestion.py` |
+| `daily_batch_jobs` | Tous les jours à 1 h (`0 1 * * *`) | KPI, top clients, analyse des cellules |
+| `weekly_churn_scoring` | Tous les dimanches à 2 h (`0 2 * * 0`) | Profil client et scoring de churn |
+
+Les DAGs se trouvent dans `airflow/dags/`. Ils utilisent `BashOperator` et exécutent
+les jobs dans le conteneur `spark-master` grâce à `docker exec`. Le socket Docker est
+monté dans le conteneur Airflow et l'image contient le client Docker.
+
+Démarrez les services Spark et Airflow :
+
+```powershell
+docker compose up -d spark-master spark-worker namenode datanode1 datanode2 postgres airflow
+docker compose ps
+docker logs airflow --tail 50
+```
+
+Ouvrez l'interface Airflow :
+
+```text
+http://localhost:8081
+```
+
+Un utilisateur administrateur est configuré pour le développement local :
+
+```text
+Utilisateur : admin
+Mot de passe : admin
+```
+
+Pour récupérer les informations de démarrage dans les logs :
+
+```powershell
+docker logs airflow 2>&1 | Select-String "Login with"
+docker logs airflow 2>&1 | Select-String "Password"
+```
+
+Vérifiez que les trois DAGs sont visibles :
+
+```powershell
+docker exec airflow airflow dags list
+```
+
+Résultat attendu :
+
+```text
+hourly_cdr_ingestion
+daily_batch_jobs
+weekly_churn_scoring
+```
+
+Vérifiez les erreurs d'importation et planifiez un test manuel :
+
+```powershell
+docker exec airflow airflow dags list-import-errors
+docker exec airflow airflow dags trigger hourly_cdr_ingestion
+docker exec airflow airflow dags trigger daily_batch_jobs
+docker exec airflow airflow dags trigger weekly_churn_scoring
+```
+
+Vous pouvez aussi déclencher les DAGs depuis l'interface web avec le bouton
+**Trigger DAG**. La tâche quotidienne respecte cette séquence :
+
+```text
+daily_kpi -> top_clients -> cell_analysis
+```
+
+Les résultats sont écrits dans les mêmes dossiers HDFS que les jobs lancés
+manuellement. Le découpage horaire, quotidien et hebdomadaire permet ainsi de
+séparer l'ingestion streaming disponible, les agrégations journalières et le
+scoring de churn moins fréquent.
+
+Après vérification des trois DAGs, le commit peut être enregistré avec :
+
+```powershell
+git add docker-compose.yml airflow
+git commit -m "feat(airflow): service Airflow et DAGs horaire, quotidien, hebdomadaire"
+```
+
 ---
 
 ## 5. Vérifications
@@ -246,6 +477,11 @@ Vous devez obtenir un tableau VOICE / DATA / SMS avec leurs nombres.
 | Tests | `pytest tests/ -v` | 2 passed |
 | Réplication HDFS | `docker exec namenode hdfs fsck /data/raw/cdr` | HEALTHY, réplication 2 |
 | Hive | requête sur `telecom.cdr_raw` | Résultats affichés |
+| Sorties batch | `docker exec namenode hdfs dfs -ls -R /data/processed` | Les cinq dossiers de résultats sont présents |
+| Tables Sprint 2 | `SHOW TABLES IN telecom;` | Tables `cdr_daily_kpi`, `cell_performance`, `client_profile`, `top_clients`, `churn_predictions` |
+| Requêtes Hive | `analytics_queries.hql` | Résultats ou aucune ligne si les jobs batch n'ont pas été exécutés |
+| Interface Airflow | http://localhost:8081 | Les trois DAGs Sprint 2 sont visibles |
+| DAGs Airflow | `docker exec airflow airflow dags list` | `hourly_cdr_ingestion`, `daily_batch_jobs`, `weekly_churn_scoring` |
 
 ### Test de tolérance aux pannes
 
@@ -301,9 +537,22 @@ telecom-bda/
 |-- kafka/
 |   `-- create_topics.sh      # Creation des 3 topics
 |-- spark/jobs/
-|   `-- job_cdr_ingestion.py  # Kafka -> nettoyage -> HDFS (Parquet)
+|   |-- common.py             # Utilitaires et optimisations Spark
+|   |-- job_cdr_ingestion.py  # Kafka -> nettoyage -> HDFS (Parquet)
+|   |-- job_daily_kpi.py      # KPI quotidiens
+|   |-- job_top_clients.py    # Classement des meilleurs clients
+|   |-- job_cell_analysis.py  # Performance des cellules
+|   `-- job_churn_scoring.py  # Profils clients et score de churn
+|-- spark/run_batch.sh        # Lance ingestion et quatre jobs batch
+|-- airflow/
+|   |-- Dockerfile            # Image Airflow avec client Docker
+|   `-- dags/
+|       |-- hourly_cdr_ingestion.py
+|       |-- daily_batch_jobs.py
+|       `-- weekly_churn_scoring.py
 |-- hive/
-|   `-- create_tables.hql     # Base et table cdr_raw
+|   |-- create_tables.hql     # Tables brutes et analyses du Sprint 2
+|   `-- analytics_queries.hql # Requetes analytiques Hive
 |-- simulator/
 |   |-- cdr_generator.py      # Generation d'un CDR
 |   |-- cdr_producer.py       # Envoi vers Kafka

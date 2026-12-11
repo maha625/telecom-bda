@@ -86,8 +86,44 @@ services:
       SERVICE_NAME: hiveserver2
       SERVICE_OPTS: "-Dhive.metastore.warehouse.dir=hdfs://namenode:9000/user/hive/warehouse"
 
+  # ---------- AIRFLOW ----------
+  postgres:
+    image: postgres:13
+    container_name: airflow-postgres
+    environment:
+      POSTGRES_USER: airflow
+      POSTGRES_PASSWORD: airflow
+      POSTGRES_DB: airflow
+    volumes:
+      - airflow_postgres:/var/lib/postgresql/data
+
+  airflow:
+    build:
+      context: ./airflow
+    container_name: airflow
+    command: ["standalone"]
+    depends_on: [postgres, spark-master, namenode]
+    ports: ["8081:8080"]
+    environment:
+      _AIRFLOW_WWW_USER_CREATE: "True"
+      _AIRFLOW_WWW_USER_USERNAME: admin
+      _AIRFLOW_WWW_USER_PASSWORD: admin
+      AIRFLOW__CORE__EXECUTOR: LocalExecutor
+      AIRFLOW__CORE__LOAD_EXAMPLES: "False"
+      AIRFLOW__CORE__FERNET_KEY: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: "postgresql+psycopg2://airflow:airflow@postgres/airflow"
+      AIRFLOW__WEBSERVER__EXPOSE_CONFIG: "True"
+      AIRFLOW__WEBSERVER__RBAC: "True"
+      AIRFLOW__WEBSERVER__WORKERS: "1"
+    volumes:
+      - ./airflow/dags:/opt/airflow/dags
+      - airflow_logs:/opt/airflow/logs
+      - /var/run/docker.sock:/var/run/docker.sock
+
 volumes:
   namenode_data:
   dn1_data:
   dn2_data:
   kafka_data:
+  airflow_logs:
+  airflow_postgres:
