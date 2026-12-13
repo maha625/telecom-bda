@@ -1,10 +1,12 @@
 __pycache__/
 .venv/
+simulator/.venv311/
 *.pyc
 data_local/
 .env
 .geminiignore
 .pytest_cache/
+.coverage*
 spark-warehouse/
 metastore_db/
 derby.log
