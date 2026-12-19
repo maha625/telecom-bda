@@ -1,3 +1,4 @@
+
 # Sprint 3 — Module de streaming temps réel
 
 ## 1. Objectif
@@ -139,9 +140,96 @@ Des tests complémentaires permettent de vérifier le fonctionnement des traitem
 
 La latence de bout en bout doit également être mesurée entre la production de l'événement et sa réception dans le topic `network-alerts`.
 
-L'objectif fixé par le cahier des charges est une latence inférieure à cinq secondes.
+L'objectif fixé est de maintenir une latence de bout en bout inférieure ou égale à cinq secondes (5 000 ms).
 
 Les résultats mesurés doivent être consignés dans cette documentation.
+
+### 6.1 Test de la latence de bout en bout (E2E)
+
+Un test complémentaire permet de mesurer le délai entre la génération d'un CDR et la réception de l'alerte correspondante.
+
+Le producteur ajoute un timestamp `sent_at_ms` au CDR avant sa publication dans Kafka. Le consommateur récupère ce timestamp et calcule le délai de bout en bout selon la formule :
+
+\[
+Latence_{E2E} = received\_at\_ms - sent\_at\_ms
+\]
+
+La condition de validation est :
+
+\[
+Latence_{E2E} \leq 5000 \text{ ms}
+\]
+
+#### Commandes d'exécution
+
+Installer la dépendance Python :
+
+```bash
+pip install kafka-python
+```
+
+Démarrer Kafka :
+
+```bash
+docker compose up -d zookeeper kafka
+```
+
+Lancer les trois composants dans trois terminaux distincts, dans l'ordre suivant.
+
+**Terminal 1 — Consommateur de mesure :**
+
+```bash
+python simulator/measure_alert_latency.py 150
+```
+
+**Terminal 2 — Traitement des CDR et publication des alertes :**
+
+```bash
+python simulator/python_stream_processor.py
+```
+
+**Terminal 3 — Générateur de CDR :**
+
+```bash
+python simulator/cdr_producer.py 120
+```
+
+#### Indicateurs mesurés
+
+Le test calcule les indicateurs suivants :
+
+- Nombre total d'alertes reçues.
+- Nombre d'alertes avec timestamp manquant.
+- Nombre d'alertes mesurables.
+- Latence E2E moyenne.
+- Latence E2E maximale.
+- Latence au 95e percentile (P95).
+- Nombre d'alertes respectant le seuil de 5 secondes.
+- Taux de conformité.
+
+#### Résultat du test
+
+Lors de l'exécution, les résultats obtenus étaient les suivants :
+
+| Indicateur | Résultat |
+|---|---:|
+| Alertes reçues | 1 520 |
+| Alertes avec timestamp manquant | 1 256 |
+| Alertes mesurables | 264 |
+| Latence moyenne | 23,09 ms |
+| Latence maximale | 190 ms |
+| Latence P95 | 44 ms |
+| Alertes mesurables respectant 5 s | 264 / 264 |
+| Alertes mesurables dépassant 5 s | 0 |
+| Taux de conformité des alertes mesurables | 100 % |
+
+**Interprétation :**
+
+Les 264 alertes disposant du timestamp `sent_at_ms` ont toutes respecté le seuil de 5 secondes. La latence maximale mesurée était de 190 ms.
+
+Cependant, 1 256 alertes ne contenaient pas le timestamp nécessaire au calcul. Le taux de conformité de 100 % concerne donc uniquement les 264 alertes mesurables et ne permet pas de conclure sur l'ensemble des alertes reçues.
+
+**Remarque :** ce test complémentaire utilise un traitement Python pour vérifier la chaîne Kafka et mesurer la latence E2E. Il ne constitue pas une mesure de performance du job Spark Structured Streaming lui-même.
 
 ## 7. Lancement du pipeline
 
@@ -154,4 +242,5 @@ Le topic `network-alerts` peut être consulté avec un consommateur Kafka afin d
 - Le job Streaming est indépendant du job d'ingestion Batch vers HDFS.
 - Le seuil de latence de 2 000 ms est une hypothèse de simulation.
 - Le trigger d'une seconde ne constitue pas une garantie de latence de bout en bout.
+- Le test Python complémentaire ne remplace pas le test du véritable pipeline Spark.
 - Les résultats des tests et les mesures de performance doivent être actualisés après chaque modification du pipeline.

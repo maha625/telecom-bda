@@ -1,22 +1,42 @@
-import logging
 
-from pyspark.sql import SparkSession, functions as F
+import logging
+import os
+
+from pyspark.sql import SparkSession, DataFrame
+from pyspark.sql import functions as F
 from pyspark.sql.types import (
-    StructType, StructField, StringType, IntegerType, DoubleType
+    StructType,
+    StructField,
+    StringType,
+    IntegerType,
+    DoubleType,
+    LongType,
 )
 
 from streaming_config import (
-    KAFKA_BOOTSTRAP_SERVERS, INPUT_TOPIC, ALERT_TOPIC,
-    CELL_CALLS_PER_MINUTE_THRESHOLD, FAILED_RATE_THRESHOLD,
-    DATA_MB_PER_HOUR_THRESHOLD, LATENCY_THRESHOLD_MS,
-    CELL_WINDOW, CELL_SLIDE, FAILURE_WINDOW, FAILURE_SLIDE,
-    DATA_WINDOW, DATA_SLIDE, WATERMARK_DELAY,
-    PROCESSING_TRIGGER, CHECKPOINT_ROOT
+    INPUT_TOPIC,
+    ALERT_TOPIC,
+    KAFKA_BOOTSTRAP_SERVERS,
+    LATENCY_THRESHOLD_MS,
+    CHECKPOINT_ROOT,
+    PROCESSING_TRIGGER,
+    WATERMARK_DELAY,
 )
 
-logging.basicConfig(level=logging.INFO)
-logger = logging.getLogger("telecom-streaming")
+# ============================================================
+# LOGGING
+# ============================================================
 
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s - %(levelname)s - %(message)s"
+)
+
+logger = logging.getLogger(__name__)
+
+# ============================================================
+# SCHEMA CDR
+# ============================================================
 
 CDR_SCHEMA = StructType([
     StructField("call_id", StringType(), True),
@@ -30,201 +50,437 @@ CDR_SCHEMA = StructType([
     StructField("status", StringType(), True),
     StructField("data_mb", DoubleType(), True),
     StructField("latency_ms", IntegerType(), True),
+    StructField("sent_at_ms", LongType(), True),
 ])
 
 
+# ============================================================
+# SPARK SESSION
+# ============================================================
+
+
+def create_spark_session():
+
+    spark = (
+        SparkSession.builder
+        .appName("Telecom-CDR-Streaming")
+
+        # Connecteur Kafka compatible avec Spark 4.3.0
+        .config(
+            "spark.jars.packages",
+            "org.apache.spark:spark-sql-kafka-0-10_2.13:4.3.0"
+        )
+
+        .config(
+            "spark.sql.streaming.schemaInference",
+            "false"
+        )
+        .config(
+            "spark.sql.shuffle.partitions",
+            "4"
+        )
+        .getOrCreate()
+    )
+
+    spark.sparkContext.setLogLevel("WARN")
+
+    logger.info("Spark session créée.")
+
+    return spark
+
+# ============================================================
+# LECTURE DU STREAM KAFKA
+# ============================================================
+
 def read_cdr_stream(spark):
-    """Lit cdr-events, décode le JSON et prépare le temps événementiel."""
-    kafka_df = (
+
+    logger.info("Connexion au topic Kafka : %s", INPUT_TOPIC)
+
+    raw_stream = (
         spark.readStream
         .format("kafka")
-        .option("kafka.bootstrap.servers", KAFKA_BOOTSTRAP_SERVERS)
+        .option(
+            "kafka.bootstrap.servers",
+            KAFKA_BOOTSTRAP_SERVERS
+        )
         .option("subscribe", INPUT_TOPIC)
         .option("startingOffsets", "latest")
-        .option("failOnDataLoss", "false")
         .load()
     )
 
-    parsed = (
-        kafka_df
-        .select(F.from_json(F.col("value").cast("string"), CDR_SCHEMA).alias("cdr"))
+    cdr_stream = (
+        raw_stream
+        .select(
+            F.from_json(
+                F.col("value").cast("string"),
+                CDR_SCHEMA
+            ).alias("cdr")
+        )
         .select("cdr.*")
-        .withColumn("event_time", F.to_timestamp("call_start"))
-        .withColumn("zone", F.coalesce(F.col("zone"), F.lit("INCONNUE")))
-        .withColumn("data_mb", F.coalesce(F.col("data_mb"), F.lit(0.0)))
-        .withColumn("latency_ms", F.coalesce(F.col("latency_ms"), F.lit(0)))
-        .filter(F.col("call_id").isNotNull())
-        .filter(F.col("event_time").isNotNull())
-        .withWatermark("event_time", WATERMARK_DELAY)
+        .withColumn(
+            "event_time",
+            F.to_timestamp("call_start")
+        )
+        .withColumn(
+            "zone",
+            F.coalesce(F.col("zone"), F.lit("UNKNOWN"))
+        )
+        .withColumn(
+            "data_mb",
+            F.coalesce(F.col("data_mb"), F.lit(0.0))
+        )
+        .withColumn(
+            "latency_ms",
+            F.coalesce(F.col("latency_ms"), F.lit(0))
+        )
+        .filter(
+            F.col("call_id").isNotNull()
+            & F.col("event_time").isNotNull()
+        )
+        .withWatermark(
+            "event_time",
+            WATERMARK_DELAY
+        )
     )
-    return parsed
+
+    logger.info("Lecture du stream CDR configurée.")
+
+    return cdr_stream
 
 
-def publish_to_kafka(batch_df, batch_id, alert_type):
-    """Publie un micro-lot d'alertes JSON dans network-alerts."""
-    if batch_df.rdd.isEmpty():
+# ============================================================
+# PUBLICATION DES ALERTES DANS KAFKA
+# ============================================================
+
+def publish_to_kafka(
+    batch_df: DataFrame,
+    batch_id: int,
+    alert_type: str
+):
+
+    if batch_df.isEmpty():
+        logger.info(
+            "Batch %s vide pour %s.",
+            batch_id,
+            alert_type
+        )
         return
 
-    output = (
+    logger.info(
+        "Publication du batch %s : %s",
+        batch_id,
+        alert_type
+    )
+
+    enriched_df = (
         batch_df
-        .withColumn("alert_type", F.lit(alert_type))
-        .withColumn("batch_id", F.lit(batch_id))
-        .withColumn("published_at", F.current_timestamp())
-        .select(F.to_json(F.struct("*")).alias("value"))
+        .withColumn(
+            "alert_type",
+            F.lit(alert_type)
+        )
+        .withColumn(
+            "batch_id",
+            F.lit(batch_id)
+        )
+        .withColumn(
+            "published_at",
+            F.current_timestamp()
+        )
+        .withColumn(
+            "published_at_ms",
+            (
+                F.unix_millis(F.col("published_at"))
+            ).cast("long")
+        )
+    )
+    if alert_type == "LATENCY_OR_TIMEOUT":
+
+        logger.info(
+            "Fichier Spark exécuté : %s",
+            os.path.abspath(__file__)
+        )
+
+        logger.info(
+            "Schéma des alertes de latence : %s",
+            enriched_df.schema.simpleString()
+        )
+
+        enriched_df.select(
+            "call_id",
+            "sent_at_ms"
+        ).show(5, truncate=False)
+    kafka_df = enriched_df.select(
+        F.col("call_id").cast("string").alias("key"),
+        F.to_json(
+            F.struct(*[
+                F.col(c)
+                for c in enriched_df.columns
+            ])
+        ).alias("value")
     )
 
     (
-        output.write
+        kafka_df.write
         .format("kafka")
-        .option("kafka.bootstrap.servers", KAFKA_BOOTSTRAP_SERVERS)
+        .option(
+            "kafka.bootstrap.servers",
+            KAFKA_BOOTSTRAP_SERVERS
+        )
         .option("topic", ALERT_TOPIC)
         .save()
     )
-    logger.info("Batch %s publié : %s", batch_id, alert_type)
 
+    logger.info(
+        "Batch %s publié avec succès.",
+        batch_id
+    )
+
+
+# ============================================================
+# FONCTION GENERIQUE FOREACH BATCH
+# ============================================================
+
+def create_batch_writer(alert_type):
+
+    def writer(batch_df, batch_id):
+
+        publish_to_kafka(
+            batch_df,
+            batch_id,
+            alert_type
+        )
+
+    return writer
+
+
+# ============================================================
+# 1. DETECTION SURCHARGE DES CELLULES
+# ============================================================
 
 def start_cell_overload_query(cdr):
-    """Plus de 500 appels par cellule dans une fenêtre d'une minute."""
-    metrics = (
-        cdr.groupBy(
-            F.window("event_time", CELL_WINDOW, CELL_SLIDE),
+
+    logger.info("Démarrage détection surcharge cellules.")
+
+    overload_df = (
+        cdr
+        .groupBy(
+            F.window("event_time", "1 minute"),
             F.col("cell_id")
         )
-        .agg(F.count("*").alias("call_count"))
-        .filter(F.col("call_count") > CELL_CALLS_PER_MINUTE_THRESHOLD)
+        .agg(
+            F.count("*").alias("total_calls")
+        )
+        .filter(
+            F.col("total_calls") > 100
+        )
         .select(
+            F.lit(None).cast("string").alias("call_id"),
             F.col("cell_id"),
-            F.col("window.start").cast("string").alias("window_start"),
-            F.col("window.end").cast("string").alias("window_end"),
-            F.col("call_count").alias("observed_value"),
-            F.lit(CELL_CALLS_PER_MINUTE_THRESHOLD).alias("threshold"),
-            F.lit("Surcharge de cellule : nombre d'appels supérieur au seuil.")
-             .alias("message")
+            F.col("window.start").alias("window_start"),
+            F.col("window.end").alias("window_end"),
+            F.col("total_calls"),
+            F.lit("Surcharge de cellule détectée").alias("message")
         )
     )
 
     return (
-        metrics.writeStream
+        overload_df.writeStream
         .outputMode("update")
         .foreachBatch(
-            lambda df, bid: publish_to_kafka(df, bid, "CELL_OVERLOAD")
+            create_batch_writer("CELL_OVERLOAD")
         )
-        .option("checkpointLocation", f"{CHECKPOINT_ROOT}/cell_overload")
-        .trigger(processingTime=PROCESSING_TRIGGER)
+        .option(
+            "checkpointLocation",
+            os.path.join(CHECKPOINT_ROOT, "overload")
+        )
+        .trigger(
+            processingTime=PROCESSING_TRIGGER
+        )
         .start()
     )
 
 
+# ============================================================
+# 2. DETECTION TAUX D'ECHEC
+# ============================================================
+
 def start_failure_rate_query(cdr):
-    """Taux d'appels FAILED supérieur à 15 % sur cinq minutes."""
-    metrics = (
-        cdr.groupBy(
-            F.window("event_time", FAILURE_WINDOW, FAILURE_SLIDE),
+
+    logger.info("Démarrage détection taux d'échec.")
+
+    failure_df = (
+        cdr
+        .groupBy(
+            F.window("event_time", "1 minute"),
             F.col("cell_id")
         )
         .agg(
             F.count("*").alias("total_calls"),
             F.sum(
-                F.when(F.upper(F.col("status")) == "FAILED", 1).otherwise(0)
+                F.when(
+                    F.upper(F.col("status")).isin(
+                        "FAILED",
+                        "FAILURE",
+                        "DROPPED"
+                    ),
+                    1
+                ).otherwise(0)
             ).alias("failed_calls")
         )
         .withColumn(
             "failure_rate",
-            F.col("failed_calls") / F.col("total_calls")
+            F.when(
+                F.col("total_calls") > 0,
+                F.col("failed_calls") / F.col("total_calls")
+            ).otherwise(0.0)
         )
-        .filter(F.col("failure_rate") > FAILED_RATE_THRESHOLD)
+        .filter(
+            F.col("failure_rate") > 0.10
+        )
         .select(
-            "cell_id",
-            F.col("window.start").cast("string").alias("window_start"),
-            F.col("window.end").cast("string").alias("window_end"),
+            F.lit(None).cast("string").alias("call_id"),
+            F.col("cell_id"),
+            F.col("window.start").alias("window_start"),
+            F.col("window.end").alias("window_end"),
             F.col("total_calls"),
             F.col("failed_calls"),
             F.col("failure_rate").alias("observed_value"),
-            F.lit(FAILED_RATE_THRESHOLD).alias("threshold"),
-            F.lit("Taux d'échec supérieur à 15 % sur cinq minutes.")
-             .alias("message")
+            F.lit(0.10).alias("threshold"),
+            F.lit("Taux d'échec élevé détecté").alias("message")
         )
     )
 
     return (
-        metrics.writeStream
+        failure_df.writeStream
         .outputMode("update")
         .foreachBatch(
-            lambda df, bid: publish_to_kafka(df, bid, "HIGH_FAILURE_RATE")
+            create_batch_writer("HIGH_FAILURE_RATE")
         )
-        .option("checkpointLocation", f"{CHECKPOINT_ROOT}/failure_rate")
-        .trigger(processingTime=PROCESSING_TRIGGER)
+        .option(
+            "checkpointLocation",
+            os.path.join(CHECKPOINT_ROOT, "failure")
+        )
+        .trigger(
+            processingTime=PROCESSING_TRIGGER
+        )
         .start()
     )
 
+
+# ============================================================
+# 3. DETECTION PIC DE CONSOMMATION DATA
+# ============================================================
 
 def start_data_spike_query(cdr):
-    """Plus de 1 TB de données dans une zone sur une heure."""
-    data_events = cdr.filter(F.upper(F.col("call_type")) == "DATA")
 
-    metrics = (
-        data_events.groupBy(
-            F.window("event_time", DATA_WINDOW, DATA_SLIDE),
-            F.col("zone")
+    logger.info("Démarrage détection pic de données.")
+
+    data_df = (
+        cdr
+        .groupBy(
+            F.window("event_time", "1 minute"),
+            F.col("cell_id")
         )
-        .agg(F.sum("data_mb").alias("total_data_mb"))
-        .filter(F.col("total_data_mb") > DATA_MB_PER_HOUR_THRESHOLD)
+        .agg(
+            F.sum("data_mb").alias("total_data_mb")
+        )
+        .filter(
+            F.col("total_data_mb") > 1000
+        )
         .select(
-            "zone",
-            F.col("window.start").cast("string").alias("window_start"),
-            F.col("window.end").cast("string").alias("window_end"),
+            F.lit(None).cast("string").alias("call_id"),
+            F.col("cell_id"),
+            F.col("window.start").alias("window_start"),
+            F.col("window.end").alias("window_end"),
             F.col("total_data_mb").alias("observed_value"),
-            F.lit(DATA_MB_PER_HOUR_THRESHOLD).alias("threshold"),
-            F.lit("Pic de consommation DATA supérieur à 1 TB/heure.")
-             .alias("message")
+            F.lit(1000.0).alias("threshold"),
+            F.lit("Pic de consommation de données").alias("message")
         )
     )
 
     return (
-        metrics.writeStream
+        data_df.writeStream
         .outputMode("update")
         .foreachBatch(
-            lambda df, bid: publish_to_kafka(df, bid, "DATA_SPIKE")
+            create_batch_writer("DATA_SPIKE")
         )
-        .option("checkpointLocation", f"{CHECKPOINT_ROOT}/data_spike")
-        .trigger(processingTime=PROCESSING_TRIGGER)
+        .option(
+            "checkpointLocation",
+            os.path.join(CHECKPOINT_ROOT, "data_spike")
+        )
+        .trigger(
+            processingTime=PROCESSING_TRIGGER
+        )
         .start()
     )
 
 
+# ============================================================
+# 4. DETECTION LATENCE ELEVEE ET TIMEOUT
+# ============================================================
+
 def start_latency_query(cdr):
-    """Alerte immédiate pour TIMEOUT ou latence supérieure au seuil."""
-    alerts = (
-        cdr.filter(
-            (F.upper(F.col("status")) == "TIMEOUT")
-            | (F.col("latency_ms") > LATENCY_THRESHOLD_MS)
+
+    logger.info("Démarrage détection latence et timeout.")
+
+    latency_df = (
+        cdr
+        .filter(
+            (
+                F.upper(F.col("status")) == "TIMEOUT"
+            )
+            |
+            (
+                F.col("latency_ms") > LATENCY_THRESHOLD_MS
+            )
         )
         .select(
-            "call_id", "cell_id", "zone", "status", "latency_ms",
-            F.lit(LATENCY_THRESHOLD_MS).alias("threshold"),
-            F.lit("Timeout ou latence réseau élevée.").alias("message")
+            "call_id",
+            "cell_id",
+            "zone",
+            "status",
+            "latency_ms",
+            "sent_at_ms",
+            F.lit(
+                LATENCY_THRESHOLD_MS
+            ).alias("threshold"),
+            F.lit(
+                "Latence élevée ou timeout détecté"
+            ).alias("message")
+        )
+        .filter(
+            F.col("sent_at_ms").isNotNull()
         )
     )
 
     return (
-        alerts.writeStream
+        latency_df.writeStream
         .outputMode("append")
         .foreachBatch(
-            lambda df, bid: publish_to_kafka(df, bid, "LATENCY_OR_TIMEOUT")
+            create_batch_writer("LATENCY_OR_TIMEOUT")
         )
-        .option("checkpointLocation", f"{CHECKPOINT_ROOT}/latency")
-        .trigger(processingTime=PROCESSING_TRIGGER)
+        .option(
+            "checkpointLocation",
+            os.path.join(CHECKPOINT_ROOT, "latency")
+        )
+        .trigger(
+            processingTime=PROCESSING_TRIGGER
+        )
         .start()
     )
 
 
+# ============================================================
+# MAIN
+# ============================================================
+
 def main():
-    spark = (
-        SparkSession.builder
-        .appName("TelecomBDA-RealTime-Network-Anomaly-Detection")
-        .getOrCreate()
-    )
-    spark.sparkContext.setLogLevel("WARN")
+
+    logger.info("======================================")
+    logger.info("DEMARRAGE PIPELINE TELECOM STREAMING")
+    logger.info("======================================")
+
+    spark = create_spark_session()
 
     cdr = read_cdr_stream(spark)
 
@@ -232,11 +488,28 @@ def main():
         start_cell_overload_query(cdr),
         start_failure_rate_query(cdr),
         start_data_spike_query(cdr),
-        start_latency_query(cdr),
+        start_latency_query(cdr)
     ]
 
-    logger.info("Pipeline streaming démarré : %s requêtes actives.", len(queries))
-    spark.streams.awaitAnyTermination()
+    logger.info(
+        "%s requêtes de streaming démarrées.",
+        len(queries)
+    )
+
+    try:
+        spark.streams.awaitAnyTermination()
+
+    except KeyboardInterrupt:
+        logger.info("Arrêt demandé par l'utilisateur.")
+
+    finally:
+        for query in queries:
+            if query.isActive:
+                query.stop()
+
+        spark.stop()
+
+        logger.info("Pipeline arrêté.")
 
 
 if __name__ == "__main__":
