@@ -64,7 +64,9 @@ services:
     command: ["/opt/spark/bin/spark-class", "org.apache.spark.deploy.master.Master"]
     ports: ["8080:8080", "7077:7077"]
     environment: [HADOOP_USER_NAME=root]
-    volumes: ["./spark/jobs:/opt/jobs"]
+    volumes:
+    - "./spark/jobs:/opt/jobs"
+    - "./spark/streaming:/opt/streaming"
 
   spark-worker:
     image: apache/spark:3.5.3
