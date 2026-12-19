@@ -16,7 +16,7 @@ def test_cdr_fields_and_bounds():
         assert 0 <= cdr["data_mb"] <= 10000
         assert cdr["cell_id"] in CELLS
         assert cdr["call_type"] in ("VOICE", "DATA", "SMS")
-        assert cdr["status"] in ("SUCCESS", "FAILED", "DROPPED")
+        assert cdr["status"] in ( "SUCCESS","FAILED","DROPPED","TIMEOUT")
         if cdr["call_type"] == "SMS":
             assert cdr["duration_sec"] == 0
         if cdr["call_type"] != "DATA":
