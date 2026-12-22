@@ -9,7 +9,7 @@ Plateforme Big Data end-to-end pour l'opérateur fictif **TelecomMa**, basée su
 Le projet couvre trois axes :
 - **Sprint 1 :** Infrastructure Big Data et ingestion des CDR.
 - **Sprint 2 :** Traitements Batch, analyses décisionnelles et orchestration.
-- **Sprint 3 :** Traitement Streaming en temps réel et détection des anomalies réseau.
+- **Sprint 3 :** Traitement Streaming en temps réel (détection des anomalies réseau) et Machine Learning distribué (prédiction du churn avec Spark MLlib).
 
 ---
 
@@ -22,13 +22,14 @@ Le projet couvre trois axes :
 5. [Sprint 1 — Infrastructure et ingestion](#5-sprint-1--infrastructure-et-ingestion)
 6. [Sprint 2 — Traitements Batch et analyses](#6-sprint-2--traitements-batch-et-analyses)
 7. [Sprint 3 — Streaming temps réel](#7-sprint-3--streaming-temps-réel)
-8. [Tests et couverture](#8-tests-et-couverture)
-9. [Vérifications](#9-vérifications)
-10. [Utilisation quotidienne](#10-utilisation-quotidienne)
-11. [Ports et interfaces](#11-ports-et-interfaces)
-12. [Structure du projet](#12-structure-du-projet)
-13. [Documentation](#13-documentation)
-14. [Problèmes fréquents](#14-problèmes-fréquents)
+8. [Sprint 3 — Machine Learning distribué (churn)](#8-sprint-3--machine-learning-distribué-prédiction-du-churn)
+9. [Tests et couverture](#9-tests-et-couverture)
+10. [Vérifications](#10-vérifications)
+11. [Utilisation quotidienne](#11-utilisation-quotidienne)
+12. [Ports et interfaces](#12-ports-et-interfaces)
+13. [Structure du projet](#13-structure-du-projet)
+14. [Documentation](#14-documentation)
+15. [Problèmes fréquents](#15-problèmes-fréquents)
 
 ---
 
@@ -122,6 +123,33 @@ Le module détecte quatre catégories d'anomalies :
 | LATENCY_OR_TIMEOUT | Latence élevée ou timeout |
 
 Le job `spark/jobs/job_cdr_ingestion.py` reste indépendant et conserve son rôle d'ingestion des données vers HDFS.
+
+### 1.5 Sprint 3 — Machine Learning distribué
+
+Le second volet du Sprint 3 ajoute un module de prédiction du churn avec Spark MLlib.
+
+```text
+ Dataset client (CRM simulé)
+          |
+          v
+   Spark MLlib : Pipeline
+   (imputation, encodage, normalisation)
+          |
+          v
+   Comparaison de 4 classifieurs
+   (CV stratifiée 5-fold)
+          |
+          +--> HDFS /data/models/churn_model_v1
+          +--> Hive churn_model_metrics
+          |
+          v
+   Scoring des clients
+          |
+          v
+   Hive churn_ml_predictions
+```
+
+Le module est décrit à la section 8 et dans [docs/sprint-3-ml.md](docs/sprint-3-ml.md).
 
 ---
 
@@ -556,4 +584,349 @@ Détecte les événements présentant au moins une des conditions suivantes :
 - Statut `TIMEOUT`.
 - Latence strictement supérieure à 2 000 ms.
 
-Le seuil de 2 000 ms
+Le seuil de 2 000 ms est une hypothèse technique de simulation : le cahier des charges ne spécifie pas de seuil numérique.
+
+### 7.4 Format des alertes
+
+Les alertes sont publiées dans le topic `network-alerts` au format JSON :
+
+```json
+{
+  "call_id": "example-call-id",
+  "cell_id": "CELL_MEK_242",
+  "zone": "MEKNES",
+  "status": "TIMEOUT",
+  "latency_ms": 7735,
+  "threshold": 2000,
+  "message": "Timeout ou latence réseau élevée.",
+  "alert_type": "LATENCY_OR_TIMEOUT"
+}
+```
+
+### 7.5 Tests et validation
+
+Les règles de détection sont couvertes par `tests/test_streaming.py`. La latence de bout en bout (production du CDR → réception de l'alerte) se mesure avec trois terminaux, dans cet ordre :
+
+```bash
+# Terminal 1 : consommateur de mesure
+python simulator/measure_alert_latency.py 150
+
+# Terminal 2 : traitement des CDR et publication des alertes
+python simulator/python_stream_processor.py
+
+# Terminal 3 : générateur de CDR
+python simulator/cdr_producer.py 120
+```
+
+Le protocole et le résultat mesuré (latence moyenne 23,09 ms, maximale 190 ms sur les 264 alertes mesurables ; 1 256 alertes sans timestamp n'ont pas pu être mesurées) sont détaillés dans [docs/sprint-3-streaming.md](docs/sprint-3-streaming.md). Ce test utilise un traitement Python : il vérifie la chaîne Kafka et ne mesure pas le job Spark Structured Streaming lui-même.
+
+### 7.6 Lancement du job Spark Structured Streaming
+
+Le job est `spark/streaming/cdr_stream.py` (dossier monté sur `/opt/streaming` dans `spark-master`). Les commandes de lancement ne figuraient pas dans la version précédente de ce README (la section était tronquée) et n'ont pas été rédigées ici faute de pouvoir les exécuter.
+
+> **Point d'attention pour le responsable du module streaming.** `create_spark_session()` configure le connecteur Kafka `org.apache.spark:spark-sql-kafka-0-10_2.13:4.3.0` (Spark 4.3, Scala 2.13), alors que le cluster utilise `apache/spark:3.5.3` (Scala 2.12), pour lequel le job d'ingestion emploie `spark-sql-kafka-0-10_2.12:3.5.3`. À vérifier avant la démonstration.
+
+---
+
+## 8. Sprint 3 — Machine Learning distribué (prédiction du churn)
+
+> Documentation détaillée : [docs/sprint-3-ml.md](docs/sprint-3-ml.md).
+
+### 8.1 Objectif
+
+Entraîner avec Spark MLlib un modèle qui prédit les clients susceptibles de résilier, comparer quatre classifieurs par validation croisée stratifiée 5-fold, vérifier les critères du cahier des charges et exposer les scores dans Hive pour le Dashboard ML (Sprint 4).
+
+| Critère | Seuil |
+|---|---|
+| AUC-ROC | ≥ 0,80 |
+| Précision | ≥ 75 % |
+| Rappel | ≥ 70 % |
+
+### 8.2 Architecture du module
+
+```text
+ job_generate_churn_dataset.py         job_train_churn_model.py            job_score_churn_ml.py
+ (clients + étiquette churn)           (CV 5-fold stratifiée, 4 modèles)   (scores des clients)
+            |                                      |                                 |
+            v                                      v                                 v
+ /data/ml/churn_dataset  ------>  /data/models/churn_model_v1/  ------>  /data/processed/churn_predictions_ml
+ (Hive : churn_dataset)           /data/ml/churn_model_metrics            (Hive : churn_ml_predictions)
+                                  (Hive : churn_model_metrics)
+                                  docs/ml/metrics_report.{md,json}
+```
+
+Pipeline MLlib : `SQLTransformer → Imputer → SQLTransformer → StringIndexer → OneHotEncoder → VectorAssembler → StandardScaler → classifieur`. Les classifieurs comparés sont Logistic Regression, Decision Tree, Random Forest et GBT.
+
+### 8.3 Données
+
+Les CDR ne contiennent ni réclamations, ni type de contrat, ni étiquette de départ. Le module génère donc un dataset client **synthétique** et reproductible (volume d'appels mensuel, consommation DATA, réclamations, ancienneté, type de contrat, avec 3 % de valeurs manquantes). Les métriques valident la chaîne MLlib ; elles ne préjugent pas de la performance sur de vrais clients (voir [docs/sprint-3-ml.md](docs/sprint-3-ml.md), section 2).
+
+### 8.4 Prérequis
+
+1. Mettre à jour les conteneurs pour monter `spark/ml` et `docs/ml` :
+
+```bash
+docker compose up -d spark-master
+```
+
+2. Rejouer la création des tables Hive (les instructions sont rejouables) :
+
+```bash
+docker cp hive/create_tables.hql hive-server:/tmp/create_tables.hql
+docker exec hive-server beeline -u jdbc:hive2://localhost:10000 -f /tmp/create_tables.hql
+```
+
+3. Vérifier que numpy est présent dans le conteneur Spark (requis par PySpark MLlib) :
+
+```bash
+docker exec spark-master python3 -c "import numpy; print(numpy.__version__)"
+docker exec -u root spark-master pip3 install numpy     # seulement si la commande précédente échoue
+```
+
+### 8.5 Lancement
+
+Pipeline complet (dataset, entraînement, scoring, réparation des partitions Hive) :
+
+```bash
+bash spark/run_ml.sh                  # 50 000 clients, grilles complètes
+bash spark/run_ml.sh 20000 --quick    # démonstration rapide
+```
+
+Ou job par job :
+
+```bash
+docker exec spark-master /opt/spark/bin/spark-submit --master spark://spark-master:7077 --conf spark.hadoop.dfs.replication=2 /opt/ml/job_generate_churn_dataset.py --rows 50000
+
+docker exec spark-master /opt/spark/bin/spark-submit --master spark://spark-master:7077 --conf spark.hadoop.dfs.replication=2 /opt/ml/job_train_churn_model.py
+
+docker exec spark-master /opt/spark/bin/spark-submit --master spark://spark-master:7077 --conf spark.hadoop.dfs.replication=2 /opt/ml/job_score_churn_ml.py --date 2026-12-19
+```
+
+Options principales : `--quick` (grilles réduites), `--folds` (5 par défaut), `--noise` (difficulté du dataset), `--threshold` (seuil de `churn_flag`, 0,5 par défaut).
+
+### 8.6 Résultats
+
+| Contenu | Chemin HDFS | Table Hive |
+|---|---|---|
+| Dataset client | `/data/ml/churn_dataset` | `telecom.churn_dataset` |
+| Meilleur modèle | `/data/models/churn_model_v1/` | — |
+| Métriques par entraînement | `/data/ml/churn_model_metrics` | `telecom.churn_model_metrics` |
+| Scores des clients | `/data/processed/churn_predictions_ml` | `telecom.churn_ml_predictions` |
+
+```bash
+docker exec namenode hdfs dfs -ls /data/models/churn_model_v1
+docker exec hive-server beeline -u jdbc:hive2://localhost:10000 -e "SELECT model_name, is_best, test_auc_roc, test_precision, test_recall, meets_criteria FROM telecom.churn_model_metrics;"
+```
+
+Le rapport lisible de chaque entraînement est écrit dans `docs/ml/metrics_report.md` (et `.json`). Les requêtes d'analyse (comparaison des modèles, distribution des risques, clients les plus à risque) se trouvent à la fin de `hive/analytics_queries.hql`.
+
+`churn_ml_predictions` est distincte de `churn_predictions` (scoring par règles du Sprint 2) pour que les deux jobs ne s'écrasent pas mutuellement ; les deux tables ont le même schéma.
+
+### 8.7 Orchestration Airflow
+
+Le DAG `monthly_churn_ml` s'exécute le 1er de chaque mois à 3 h :
+
+```text
+generate_dataset -> train_model -> score_clients -> repair_hive_partitions
+```
+
+```bash
+docker exec airflow airflow dags list-import-errors
+docker exec airflow airflow dags trigger monthly_churn_ml
+```
+
+### 8.8 Notebook Jupyter
+
+`notebooks/churn_model_training.ipynb` déroule la chaîne complète avec graphiques (taux de churn par contrat, folds stratifiés, comparaison des modèles, ROC, importance des variables). Il est fourni exécuté. Pour le relancer en local :
+
+```bash
+python -m pip install jupyter matplotlib pandas
+jupyter notebook notebooks/churn_model_training.ipynb
+```
+
+Les paramètres `ROWS` et `QUICK` de la première cellule règlent la taille et la durée (environ 2 à 3 minutes pour 6 000 clients en mode rapide sur un seul cœur).
+
+---
+
+## 9. Tests et couverture
+
+Les tests s'exécutent en session Spark locale (Java 11 ou 17 requis, `JAVA_HOME` défini). Depuis la racine du projet :
+
+```bash
+python -m pytest -q
+```
+
+| Fichier | Contenu |
+|---|---|
+| `tests/test_cdr.py` | Générateur de CDR |
+| `tests/test_spark_jobs.py` | Jobs batch du Sprint 2 |
+| `tests/test_streaming.py` | Règles de détection et configuration du streaming |
+| `tests/test_ml_churn.py` | Module ML : dataset, pipeline, folds stratifiés, entraînement, scoring, DAG |
+
+`pytest.ini` active `pytest-cov` et fait échouer la commande si la couverture des modules métier est inférieure à **70 %**. La suite complète prend environ 2 minutes (les tests ML entraînent de vrais modèles MLlib).
+
+---
+
+## 10. Vérifications
+
+| Vérification | Commande ou URL | Résultat attendu |
+|---|---|---|
+| 2 DataNodes actifs | http://localhost:9870 | 2 Live Nodes |
+| YARN | http://localhost:8088 | Page ResourceManager |
+| Spark | http://localhost:8080 | 1 worker ALIVE |
+| Topics Kafka | `docker exec kafka kafka-topics --list --bootstrap-server kafka:29092` | 3 topics |
+| Tests et couverture | `python -m pytest -q` | Tous les tests passent, couverture ≥ 70 % |
+| Réplication HDFS | `docker exec namenode hdfs fsck /data/raw/cdr` | HEALTHY, réplication 2 |
+| Hive | Requête sur `telecom.cdr_raw` | Résultats affichés |
+| Sorties batch | `docker exec namenode hdfs dfs -ls -R /data/processed` | Les dossiers de résultats sont présents |
+| Tables Sprint 2 | `SHOW TABLES IN telecom;` | `cdr_daily_kpi`, `cell_performance`, `client_profile`, `top_clients`, `churn_predictions` |
+| Tables Sprint 3 ML | `SHOW TABLES IN telecom;` | `churn_dataset`, `churn_model_metrics`, `churn_ml_predictions` |
+| Modèle ML sauvegardé | `docker exec namenode hdfs dfs -ls /data/models/churn_model_v1` | Dossiers `metadata` et `stages` |
+| Rapport de métriques | `docs/ml/metrics_report.md` | Critères AUC, précision et rappel affichés |
+| Interface Airflow | http://localhost:8081 | Les quatre DAGs sont visibles |
+| DAGs Airflow | `docker exec airflow airflow dags list` | `hourly_cdr_ingestion`, `daily_batch_jobs`, `weekly_churn_scoring`, `monthly_churn_ml` |
+
+### Test de tolérance aux pannes
+
+```bash
+docker stop datanode2
+docker exec namenode hdfs fsck /data/raw/cdr
+docker start datanode2
+```
+
+Les données doivent rester lisibles avec un seul DataNode.
+
+---
+
+## 11. Utilisation quotidienne
+
+| Action | Commande |
+|---|---|
+| Démarrer tout | `docker compose up -d` |
+| Arrêter (données conservées) | `docker compose stop` |
+| Voir l'état | `docker compose ps` |
+| Voir les logs d'un service | `docker logs NOM_CONTENEUR --tail 50` |
+| Redémarrer un service | `docker compose restart NOM_SERVICE` |
+| Tout supprimer **avec les données** | `docker compose down -v` |
+
+> **Attention :** `docker compose down -v` supprime les volumes (HDFS, Kafka, tables Hive). Il faudra refaire la section 4, puis les sections 5 à 8 (dont l'installation de numpy dans `spark-master`). Sans `-v`, les données sont conservées.
+
+Si la machine est lente, démarrez les services par groupes (comme aux étapes 2, 4 et 6 de la section 4) plutôt que tous ensemble.
+
+---
+
+## 12. Ports et interfaces
+
+| Service | URL / port |
+|---|---|
+| HDFS NameNode | http://localhost:9870 |
+| YARN ResourceManager | http://localhost:8088 |
+| Spark Master | http://localhost:8080 |
+| HiveServer2 (JDBC) | `localhost:10000` |
+| Interface web HiveServer2 | http://localhost:10002 |
+| Kafka (depuis la machine hôte) | `localhost:9092` |
+| Kafka (entre conteneurs) | `kafka:29092` |
+| Airflow | http://localhost:8081 |
+
+---
+
+## 13. Structure du projet
+
+```text
+telecom-bda/
+|-- docker-compose.yml        # Tous les services
+|-- hadoop/
+|   `-- hadoop.env            # Configuration Hadoop (replication = 2)
+|-- kafka/
+|   `-- create_topics.sh      # Création des 3 topics
+|-- spark/jobs/               # Sprint 2 : traitements batch
+|   |-- common.py             # Utilitaires et optimisations Spark
+|   |-- job_cdr_ingestion.py  # Kafka -> nettoyage -> HDFS (Parquet)
+|   |-- job_daily_kpi.py      # KPI quotidiens
+|   |-- job_top_clients.py    # Classement des meilleurs clients
+|   |-- job_cell_analysis.py  # Performance des cellules
+|   `-- job_churn_scoring.py  # Profils clients et score de churn (règles)
+|-- spark/streaming/          # Sprint 3 : streaming temps réel
+|   |-- cdr_stream.py         # Spark Structured Streaming
+|   |-- anomaly_detector.py   # Règles de détection
+|   `-- streaming_config.py   # Seuils, fenêtres, topics
+|-- spark/ml/                 # Sprint 3 : Machine Learning (MLlib)
+|   |-- churn_config.py       # Chemins HDFS, seuils, constantes
+|   |-- churn_dataset.py      # Génération du dataset client étiqueté
+|   |-- churn_features.py     # Pipeline MLlib (imputation, encodage, scaler)
+|   |-- churn_training.py     # Folds stratifiés, comparaison, métriques, rapport
+|   |-- churn_scoring.py      # Scoring et niveaux de risque
+|   |-- job_generate_churn_dataset.py
+|   |-- job_train_churn_model.py
+|   `-- job_score_churn_ml.py
+|-- spark/run_batch.sh        # Lance ingestion et quatre jobs batch
+|-- spark/run_ml.sh           # Lance dataset, entraînement et scoring ML
+|-- airflow/
+|   |-- Dockerfile            # Image Airflow avec client Docker
+|   `-- dags/
+|       |-- hourly_cdr_ingestion.py
+|       |-- daily_batch_jobs.py
+|       |-- weekly_churn_scoring.py
+|       `-- monthly_churn_ml.py
+|-- hive/
+|   |-- create_tables.hql     # Tables brutes, analyses Sprint 2 et ML Sprint 3
+|   `-- analytics_queries.hql # Requêtes analytiques Hive
+|-- simulator/
+|   |-- cdr_generator.py      # Génération d'un CDR
+|   |-- cdr_producer.py       # Envoi vers Kafka
+|   |-- generate_history.py   # Historique de CDR
+|   |-- measure_alert_latency.py / python_stream_processor.py  # Test de latence E2E
+|   `-- requirements.txt
+|-- notebooks/
+|   `-- churn_model_training.ipynb  # Entraînement traçable du modèle de churn
+|-- tests/
+|   |-- conftest.py           # Configuration PySpark locale
+|   |-- test_cdr.py
+|   |-- test_spark_jobs.py
+|   |-- test_streaming.py
+|   `-- test_ml_churn.py
+|-- pytest.ini                # Seuil de couverture pytest-cov (70 %)
+|-- docs/
+|   |-- sprint-2-data-dictionary.md
+|   |-- sprint-3-streaming.md
+|   |-- sprint-3-ml.md
+|   `-- ml/                   # Rapport de métriques du modèle (md + json)
+`-- README.md
+```
+
+---
+
+## 14. Documentation
+
+| Document | Contenu |
+|---|---|
+| [docs/sprint-2-data-dictionary.md](docs/sprint-2-data-dictionary.md) | Schéma CDR, tables Hive du Sprint 2, jobs batch |
+| [docs/sprint-3-streaming.md](docs/sprint-3-streaming.md) | Règles de détection, fenêtres, format des alertes, test de latence |
+| [docs/sprint-3-ml.md](docs/sprint-3-ml.md) | Module ML : données, pipeline, validation croisée, tables, tests, limites |
+| [docs/ml/metrics_report.md](docs/ml/metrics_report.md) | Rapport de métriques du dernier entraînement |
+| [notebooks/churn_model_training.ipynb](notebooks/churn_model_training.ipynb) | Notebook d'entraînement traçable |
+
+---
+
+## 15. Problèmes fréquents
+
+| Symptôme | Cause probable et solution |
+|---|---|
+| `File ... /\ does not exist` au `spark-submit` | Commande multi-lignes tapée dans `cmd`. La mettre **sur une seule ligne**. |
+| `pytest` : `tests/` introuvable | Vous n'êtes pas à la racine du projet : `cd telecom-bda`. |
+| `pytest` : Java introuvable | Installer Java 11 ou 17 et définir `JAVA_HOME`. |
+| Un seul DataNode visible | `docker compose restart datanode1 datanode2`, puis attendre 1 minute. |
+| Conteneur qui redémarre en boucle | `docker logs NOM_CONTENEUR --tail 50`. |
+| Machine très lente ou conteneurs tués | Manque de RAM : augmenter `.wslconfig` ou démarrer moins de services. |
+| Le simulateur ne se connecte pas | Vérifier que Kafka est `Up` et utiliser `localhost:9092` depuis l'hôte. |
+| `Connection refused` du job Spark vers Kafka | Kafka arrêté, ou aucun message envoyé (relancer le simulateur). |
+| Spark ne trouve pas le connecteur Kafka | Pas d'accès Internet depuis le conteneur (réseau, proxy, pare-feu). |
+| `beeline` : `Connection refused` | Hive n'a pas fini de démarrer : attendre 1 à 2 minutes. |
+| Table Hive vide | Relancer `MSCK REPAIR TABLE telecom.cdr_raw;` (ou `telecom.churn_ml_predictions` pour les scores ML). |
+| Tables Hive disparues | `docker compose down -v` a été utilisé : rejouer `create_tables.hql`. |
+| Port déjà utilisé | Un autre programme occupe le port : l'arrêter ou changer le port dans `docker-compose.yml`. |
+| `ModuleNotFoundError: numpy` dans un job ML | `docker exec -u root spark-master pip3 install numpy` (à refaire si le conteneur est recréé). |
+| `/opt/ml/job_...py` introuvable | `spark-master` n'a pas les nouveaux volumes : `docker compose up -d spark-master`. |
+| `[WARN] Rapport non écrit dans /opt/reports` | Le dossier `docs/ml` n'est pas accessible en écriture depuis le conteneur. Le modèle et les métriques Hive sont écrits quand même ; relever les droits du dossier (`chmod 777 docs/ml`) pour obtenir le rapport. |
+| Critères ML non atteints | Normal avec `--noise 1.0` ou `--quick` sur peu de données ; voir la section 2 de `docs/sprint-3-ml.md`. |
+| `churn_ml_predictions` vide dans Hive | `MSCK REPAIR TABLE telecom.churn_ml_predictions;` après le scoring (fait par `run_ml.sh` et par le DAG). |

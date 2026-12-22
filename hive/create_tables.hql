@@ -108,3 +108,61 @@ MSCK REPAIR TABLE telecom.cdr_daily_kpi;
 MSCK REPAIR TABLE telecom.cell_performance;
 MSCK REPAIR TABLE telecom.top_clients;
 MSCK REPAIR TABLE telecom.churn_predictions;
+
+
+-- ---------------------------------------------------------------------------
+-- Sprint 3 - Machine Learning (prédiction du churn avec Spark MLlib)
+-- ---------------------------------------------------------------------------
+
+-- Dataset client étiqueté (churn = 1 : client parti). Produit par job_generate_churn_dataset.py
+CREATE EXTERNAL TABLE IF NOT EXISTS telecom.churn_dataset (
+  msisdn STRING,
+  contract_type STRING,
+  tenure_months INT,
+  monthly_calls INT,
+  monthly_data_mb DOUBLE,
+  nb_complaints INT,
+  churn INT
+)
+STORED AS PARQUET
+LOCATION 'hdfs://namenode:9000/data/ml/churn_dataset';
+
+-- Métriques de chaque entraînement : une ligne par modèle comparé (historique en append)
+CREATE EXTERNAL TABLE IF NOT EXISTS telecom.churn_model_metrics (
+  run_id STRING,
+  trained_at TIMESTAMP,
+  model_name STRING,
+  is_best BOOLEAN,
+  cv_auc_roc DOUBLE,
+  test_auc_roc DOUBLE,
+  test_accuracy DOUBLE,
+  test_precision DOUBLE,
+  test_recall DOUBLE,
+  test_f1 DOUBLE,
+  tp BIGINT,
+  fp BIGINT,
+  fn BIGINT,
+  tn BIGINT,
+  meets_criteria BOOLEAN,
+  best_params STRING,
+  train_rows BIGINT,
+  test_rows BIGINT,
+  train_seconds DOUBLE
+)
+STORED AS PARQUET
+LOCATION 'hdfs://namenode:9000/data/ml/churn_model_metrics';
+
+-- Scores du modèle MLlib (même schéma que churn_predictions, table séparée pour ne pas
+-- écraser les scores par règles du Sprint 2 : les deux jobs écrivent par scored_date)
+CREATE EXTERNAL TABLE IF NOT EXISTS telecom.churn_ml_predictions (
+  msisdn STRING,
+  churn_score DOUBLE,
+  risk_level STRING,
+  churn_flag INT,
+  model_version STRING
+)
+PARTITIONED BY (scored_date STRING)
+STORED AS PARQUET
+LOCATION 'hdfs://namenode:9000/data/processed/churn_predictions_ml';
+
+MSCK REPAIR TABLE telecom.churn_ml_predictions;

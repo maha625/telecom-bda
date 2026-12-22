@@ -67,6 +67,8 @@ services:
     volumes:
     - "./spark/jobs:/opt/jobs"
     - "./spark/streaming:/opt/streaming"
+    - "./spark/ml:/opt/ml"
+    - "./docs/ml:/opt/reports"
 
   spark-worker:
     image: apache/spark:3.5.3

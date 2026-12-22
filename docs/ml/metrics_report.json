@@ -1,0 +1,178 @@
+{
+  "run_id": "20261220-105349-599fc3",
+  "trained_at": "2026-12-20 10:53:49",
+  "dataset_path": "hdfs://namenode:9000/data/ml/churn_dataset",
+  "model_path": "hdfs://namenode:9000/data/models/churn_model_v1",
+  "num_folds": 5,
+  "quick_mode": true,
+  "train_rows": 16000,
+  "test_rows": 4000,
+  "churn_rate_train": 0.2209,
+  "thresholds": {
+    "auc_roc": 0.8,
+    "precision": 0.75,
+    "recall": 0.7
+  },
+  "best_model": "GBT",
+  "best_meets_criteria": false,
+  "models": [
+    {
+      "model_name": "LogisticRegression",
+      "cv_auc_roc": 0.9493565292578771,
+      "best_params": {
+        "regParam": 0.01
+      },
+      "grid_size": 1,
+      "train_seconds": 82.6,
+      "test": {
+        "auc_roc": 0.9437551188145846,
+        "accuracy": 0.9015,
+        "precision": 0.7951807228915663,
+        "recall": 0.746606334841629,
+        "f1": 0.7701283547257877,
+        "tp": 660,
+        "fp": 170,
+        "fn": 224,
+        "tn": 2946
+      },
+      "criteria": {
+        "auc_roc": true,
+        "precision": true,
+        "recall": true,
+        "all": true
+      }
+    },
+    {
+      "model_name": "DecisionTree",
+      "cv_auc_roc": 0.9054025670746549,
+      "best_params": {
+        "maxDepth": 5
+      },
+      "grid_size": 1,
+      "train_seconds": 43.5,
+      "test": {
+        "auc_roc": 0.8801683690658054,
+        "accuracy": 0.88075,
+        "precision": 0.7625806451612903,
+        "recall": 0.668552036199095,
+        "f1": 0.7124773960216999,
+        "tp": 591,
+        "fp": 184,
+        "fn": 293,
+        "tn": 2932
+      },
+      "criteria": {
+        "auc_roc": true,
+        "precision": true,
+        "recall": false,
+        "all": false
+      }
+    },
+    {
+      "model_name": "RandomForest",
+      "cv_auc_roc": 0.9445724974766689,
+      "best_params": {
+        "numTrees": 20,
+        "maxDepth": 5
+      },
+      "grid_size": 1,
+      "train_seconds": 42.5,
+      "test": {
+        "auc_roc": 0.9309428348212987,
+        "accuracy": 0.891,
+        "precision": 0.8383685800604229,
+        "recall": 0.6278280542986425,
+        "f1": 0.7179818887451488,
+        "tp": 555,
+        "fp": 107,
+        "fn": 329,
+        "tn": 3009
+      },
+      "criteria": {
+        "auc_roc": true,
+        "precision": true,
+        "recall": false,
+        "all": false
+      }
+    },
+    {
+      "model_name": "GBT",
+      "cv_auc_roc": 0.949401974751369,
+      "best_params": {
+        "maxIter": 15,
+        "maxDepth": 3
+      },
+      "grid_size": 1,
+      "train_seconds": 84.5,
+      "test": {
+        "auc_roc": 0.9394436973960122,
+        "accuracy": 0.89775,
+        "precision": 0.8187919463087249,
+        "recall": 0.6900452488687783,
+        "f1": 0.7489257213014119,
+        "tp": 610,
+        "fp": 135,
+        "fn": 274,
+        "tn": 2981
+      },
+      "criteria": {
+        "auc_roc": true,
+        "precision": true,
+        "recall": false,
+        "all": false
+      }
+    }
+  ],
+  "feature_importance": [
+    {
+      "feature": "monthly_calls_i",
+      "value": 0.4005,
+      "type": "importance"
+    },
+    {
+      "feature": "tenure_months_i",
+      "value": 0.2481,
+      "type": "importance"
+    },
+    {
+      "feature": "monthly_data_mb_i",
+      "value": 0.1629,
+      "type": "importance"
+    },
+    {
+      "feature": "complaints_per_year",
+      "value": 0.056,
+      "type": "importance"
+    },
+    {
+      "feature": "contract_ohe_PREPAID",
+      "value": 0.047,
+      "type": "importance"
+    },
+    {
+      "feature": "nb_complaints_i",
+      "value": 0.0364,
+      "type": "importance"
+    },
+    {
+      "feature": "contract_ohe_POSTPAID",
+      "value": 0.0325,
+      "type": "importance"
+    },
+    {
+      "feature": "log_monthly_data_mb",
+      "value": 0.0166,
+      "type": "importance"
+    },
+    {
+      "feature": "data_mb_per_call",
+      "value": 0.0,
+      "type": "importance"
+    },
+    {
+      "feature": "contract_ohe_BUSINESS",
+      "value": 0.0,
+      "type": "importance"
+    }
+  ]
+}
