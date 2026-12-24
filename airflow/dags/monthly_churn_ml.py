@@ -47,4 +47,9 @@ with DAG(
         ),
     )
 
-    generate_dataset >> train_model >> score_clients >> repair_hive_partitions
+    refresh_marts = BashOperator(
+        task_id="refresh_dashboard_marts",
+        bash_command=SPARK_SUBMIT + "/opt/jobs/job_dashboard_marts.py",
+    )
+
+    generate_dataset >> train_model >> score_clients >> repair_hive_partitions >> refresh_marts

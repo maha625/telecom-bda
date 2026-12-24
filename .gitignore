@@ -12,3 +12,6 @@ metastore_db/
 derby.log
 *.log
 .DS_Store
+
+run_all.log
+rapport_verification.txt

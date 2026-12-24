@@ -930,3 +930,18 @@ telecom-bda/
 | `[WARN] Rapport non écrit dans /opt/reports` | Le dossier `docs/ml` n'est pas accessible en écriture depuis le conteneur. Le modèle et les métriques Hive sont écrits quand même ; relever les droits du dossier (`chmod 777 docs/ml`) pour obtenir le rapport. |
 | Critères ML non atteints | Normal avec `--noise 1.0` ou `--quick` sur peu de données ; voir la section 2 de `docs/sprint-3-ml.md`. |
 | `churn_ml_predictions` vide dans Hive | `MSCK REPAIR TABLE telecom.churn_ml_predictions;` après le scoring (fait par `run_ml.sh` et par le DAG). |
+
+
+---
+
+## 16. Sprint 4 — Personne 2 : dashboards, rapport et soutenance
+
+Lancement et vérification de toute la plateforme : `python run_all.py` (voir [docs/guide-deploiement.md](docs/guide-deploiement.md)).
+Superset : http://localhost:8089 (admin / admin).
+
+| Livrable | Fichier |
+|---|---|
+| Agrégats des dashboards | `spark/jobs/job_dashboard_marts.py` |
+| Dashboards Commercial et ML | `superset/create_dashboards.py`, `superset/exports/` |
+| Rapport final | `docs/Rapport_TelecomBDA.docx` (et `.pdf`) |
+| Support de soutenance | `docs/Soutenance_TelecomBDA.pptx` |

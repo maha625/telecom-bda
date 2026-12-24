@@ -166,3 +166,59 @@ STORED AS PARQUET
 LOCATION 'hdfs://namenode:9000/data/processed/churn_predictions_ml';
 
 MSCK REPAIR TABLE telecom.churn_ml_predictions;
+
+
+-- ---------------------------------------------------------------------------
+-- Sprint 3 - Alertes streaming (écrites par spark/streaming/cdr_stream.py)
+-- ---------------------------------------------------------------------------
+CREATE EXTERNAL TABLE IF NOT EXISTS telecom.network_alerts (
+  call_id STRING, cell_id STRING, zone STRING, status STRING, latency_ms INT, sent_at_ms BIGINT,
+  window_start TIMESTAMP, window_end TIMESTAMP, total_calls BIGINT, failed_calls BIGINT,
+  observed_value DOUBLE, threshold DOUBLE, message STRING, batch_id BIGINT,
+  published_at TIMESTAMP, published_at_ms BIGINT
+)
+PARTITIONED BY (alert_type STRING)
+STORED AS PARQUET
+LOCATION 'hdfs://namenode:9000/data/processed/network_alerts_v2';
+
+MSCK REPAIR TABLE telecom.network_alerts;
+
+-- ---------------------------------------------------------------------------
+-- Sprint 4 - Marts des dashboards Commercial et ML (job_dashboard_marts.py)
+-- ---------------------------------------------------------------------------
+CREATE EXTERNAL TABLE IF NOT EXISTS telecom.mart_revenue_by_zone (
+  zone_name STRING, call_date STRING, call_type STRING, nb_events BIGINT, nb_clients BIGINT, revenue_mad DOUBLE
+)
+STORED AS PARQUET
+LOCATION 'hdfs://namenode:9000/data/marts/revenue_by_zone';
+
+CREATE EXTERNAL TABLE IF NOT EXISTS telecom.mart_subscriptions (
+  contract_type STRING, nb_clients BIGINT, churn_rate DOUBLE, avg_monthly_calls DOUBLE, avg_monthly_data_mb DOUBLE, avg_complaints DOUBLE
+)
+STORED AS PARQUET
+LOCATION 'hdfs://namenode:9000/data/marts/subscriptions';
+
+CREATE EXTERNAL TABLE IF NOT EXISTS telecom.mart_churn_distribution (
+  score_bucket STRING, risk_level STRING, nb_clients BIGINT
+)
+STORED AS PARQUET
+LOCATION 'hdfs://namenode:9000/data/marts/churn_distribution';
+
+CREATE EXTERNAL TABLE IF NOT EXISTS telecom.mart_clients_at_risk (
+  msisdn STRING, churn_score DOUBLE, risk_level STRING, contract_type STRING, tenure_months INT, monthly_calls INT, nb_complaints INT
+)
+STORED AS PARQUET
+LOCATION 'hdfs://namenode:9000/data/marts/clients_at_risk';
+
+CREATE EXTERNAL TABLE IF NOT EXISTS telecom.mart_model_metrics (
+  model_name STRING, is_best BOOLEAN, metric STRING, value DOUBLE
+)
+STORED AS PARQUET
+LOCATION 'hdfs://namenode:9000/data/marts/model_metrics';
+
+CREATE EXTERNAL TABLE IF NOT EXISTS telecom.mart_confusion (
+  reel STRING, predit STRING, nb_clients BIGINT
+)
+STORED AS PARQUET
+LOCATION 'hdfs://namenode:9000/data/marts/confusion';
+

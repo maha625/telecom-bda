@@ -124,6 +124,26 @@ services:
       - airflow_logs:/opt/airflow/logs
       - /var/run/docker.sock:/var/run/docker.sock
 
+  # ---------- SUPERSET ----------
+  superset:
+    build: ./superset
+    container_name: superset
+    depends_on: [postgres]
+    ports: ["8089:8088"]
+    environment:
+      SUPERSET_CONFIG_PATH: /app/pythonpath/superset_config.py
+    volumes:
+      - ./superset/superset_config.py:/app/pythonpath/superset_config.py:ro
+    command:
+      - bash
+      - -c
+      - >
+        superset db upgrade &&
+        (superset fab create-admin --username admin --firstname Admin --lastname Superset
+        --email admin@telecom.ma --password admin || true) &&
+        superset init &&
+        exec /usr/bin/run-server.sh
+
 volumes:
   namenode_data:
   dn1_data:
